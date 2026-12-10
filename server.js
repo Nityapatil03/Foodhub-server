@@ -10,7 +10,9 @@ import adminDashboardRoutes from './routes/adminDashboardRoutes.js';
 import adminReservationRoutes from './routes/adminReservationRoutes.js';
 import adminSeatRoutes from './routes/adminSeatRoutes.js';
 import authRoutes from './routes/authRoutes.js';
+import categoryRoutes from './routes/categoryRoutes.js';
 import foodRoutes from './routes/foodRoutes.js';
+import menuRoutes from './routes/menuRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import publicRoutes from './routes/publicRoutes.js';
 import reservationRoutes from './routes/reservationRoutes.js';
@@ -73,7 +75,8 @@ const io = new Server(httpServer, {
 });
 
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 app.use((req, _res, next) => {
     req.io = io;
@@ -88,6 +91,8 @@ app.use('/api/admin', adminSeatRoutes);
 app.use('/api/admin', adminCmsRoutes);
 
 app.use('/api/auth', authRoutes);
+app.use('/api/categories', categoryRoutes);
+app.use('/api/menu', menuRoutes);
 app.use('/api/food', foodRoutes);
 app.use('/api/reservations', reservationRoutes);
 app.use('/api/orders', orderRoutes);
