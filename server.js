@@ -22,23 +22,57 @@ connectDB();
 const app = express();
 const httpServer = createServer(app);
 
-const allowedOrigins = [
+const normalizeOrigin = (value) => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim().replace(/^["']|["']$/g, '');
+    if (!trimmed) return '';
+    try {
+        return new URL(trimmed).origin;
+    } catch {
+        return trimmed.replace(/\/+$/, '');
+    }
+};
+
+const envOrigins = [
+    process.env.PUBLIC_URL,
+    process.env.ADMIN_URL,
+    process.env.FRONTEND_URL,
+]
+    .flatMap((entry) => (typeof entry === 'string' ? entry.split(',') : []))
+    .map(normalizeOrigin)
+    .filter(Boolean);
+
+const allowedOrigins = new Set([
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://localhost:5174',
     'http://127.0.0.1:5174',
-    process.env.PUBLIC_URL,
-    process.env.ADMIN_URL,
-].filter(Boolean);
+    ...envOrigins,
+]);
+
+const isAllowedOrigin = (origin) => {
+    if (!origin) return true;
+    const normalized = normalizeOrigin(origin);
+    if (allowedOrigins.has(normalized)) return true;
+    return /^https:\/\/foodhub-[a-z0-9-]+\.vercel\.app$/i.test(normalized);
+};
+
+const corsOptions = {
+    origin: (origin, callback) => {
+        if (isAllowedOrigin(origin)) {
+            return callback(null, true);
+        }
+        return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+};
 
 const io = new Server(httpServer, {
-    cors: {
-        origin: allowedOrigins,
-        methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    },
+    cors: corsOptions,
 });
 
-app.use(cors({ origin: allowedOrigins, credentials: true }));
+app.use(cors(corsOptions));
 app.use(express.json());
 
 app.use((req, _res, next) => {
