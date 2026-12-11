@@ -7,10 +7,11 @@ import {
     getMenuItemById,
     toggleAvailability,
     updateFood,
+    updateMenuImages,
 } from '../controllers/foodController.js';
 import { adminOnly } from '../middleware/adminMiddleware.js';
 import { protectAdmin } from '../middleware/authMiddleware.js';
-import { uploadSingleImage } from '../middleware/uploadMiddleware.js';
+import { uploadMenuImages } from '../middleware/uploadMiddleware.js';
 
 const router = express.Router();
 
@@ -21,11 +22,11 @@ router.get('/admin', protectAdmin, adminOnly, getAdminMenu);
 router.get('/', getAllFood);
 router.get('/:id', getMenuItemById);
 
-// Admin CRUD endpoints
-router.post('/', protectAdmin, adminOnly, uploadSingleImage('image'), addFood);
-router.put('/:id', protectAdmin, adminOnly, uploadSingleImage('image'), updateFood);
-router.delete('/:id', protectAdmin, adminOnly, deleteFood);
+// Admin CRUD & image management endpoints
+router.post('/', protectAdmin, adminOnly, uploadMenuImages, addFood);
+router.put('/:id', protectAdmin, adminOnly, uploadMenuImages, updateFood);
+router.patch('/:id/images', protectAdmin, adminOnly, uploadMenuImages, updateMenuImages);
 router.patch('/:id/availability', protectAdmin, adminOnly, toggleAvailability);
+router.delete('/:id', protectAdmin, adminOnly, deleteFood);
 
 export default router;
-

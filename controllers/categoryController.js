@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { deleteImage, uploadImage } from '../config/cloudinary.js';
 import Category from '../models/Category.js';
 import FoodItem from '../models/FoodItem.js';
 
@@ -47,7 +48,7 @@ export const getAllCategories = async (req, res) => {
 
 export const createCategory = async (req, res) => {
     try {
-        const { name, description, isActive, sortOrder } = req.body || {};
+        const { name, description, imageUrl, isActive, sortOrder } = req.body || {};
         const trimmedName = typeof name === 'string' ? name.trim() : '';
 
         if (!trimmedName) {
@@ -60,16 +61,30 @@ export const createCategory = async (req, res) => {
         }
 
         const existing = await Category.findOne({
-            $or: [{ slug }, { name: { $regex: `^${trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }],
+            $or: [
+                { slug },
+                { name: { $regex: `^${trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
+            ],
         });
         if (existing) {
             return res.status(409).json({ message: `Category "${existing.name}" already exists` });
+        }
+
+        let finalImageUrl = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+        let imagePublicId = '';
+
+        if (req.file) {
+            const uploaded = await uploadImage(req.file.path, 'foodhub/categories');
+            finalImageUrl = uploaded.url;
+            imagePublicId = uploaded.publicId;
         }
 
         const category = await Category.create({
             name: trimmedName,
             slug,
             description: typeof description === 'string' ? description.trim() : '',
+            imageUrl: finalImageUrl,
+            imagePublicId,
             isActive: isActive !== undefined ? Boolean(isActive) : true,
             sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
         });
@@ -94,7 +109,7 @@ export const updateCategory = async (req, res) => {
         }
 
         const previousName = category.name;
-        const { name, description, isActive, sortOrder } = req.body || {};
+        const { name, description, imageUrl, removeImage, isActive, sortOrder } = req.body || {};
 
         if (name !== undefined) {
             const trimmedName = typeof name === 'string' ? name.trim() : '';
@@ -125,7 +140,7 @@ export const updateCategory = async (req, res) => {
             category.description = typeof description === 'string' ? description.trim() : '';
         }
         if (isActive !== undefined) {
-            category.isActive = Boolean(isActive);
+            category.isActive = isActive === true || isActive === 'true';
         }
         if (sortOrder !== undefined) {
             const parsedOrder = Number(sortOrder);
@@ -133,6 +148,23 @@ export const updateCategory = async (req, res) => {
                 return res.status(400).json({ message: 'sortOrder must be a number' });
             }
             category.sortOrder = parsedOrder;
+        }
+
+        if (req.file) {
+            const uploaded = await uploadImage(req.file.path, 'foodhub/categories');
+            if (category.imagePublicId) {
+                await deleteImage(category.imagePublicId).catch(() => {});
+            }
+            category.imageUrl = uploaded.url;
+            category.imagePublicId = uploaded.publicId;
+        } else if (removeImage === true || removeImage === 'true') {
+            if (category.imagePublicId) {
+                await deleteImage(category.imagePublicId).catch(() => {});
+            }
+            category.imageUrl = '';
+            category.imagePublicId = '';
+        } else if (imageUrl !== undefined) {
+            category.imageUrl = typeof imageUrl === 'string' ? imageUrl.trim() : '';
         }
 
         const updated = await category.save();
@@ -176,6 +208,9 @@ export const deleteCategory = async (req, res) => {
             });
         }
 
+        if (category.imagePublicId) {
+            await deleteImage(category.imagePublicId).catch(() => {});
+        }
         await Category.findByIdAndDelete(category._id);
         req.io?.emit('categoryUpdated', { deletedId: req.params.id });
         req.io?.emit('menuChanged');
@@ -184,4 +219,3 @@ export const deleteCategory = async (req, res) => {
         res.status(500).json({ message: error.message });
     }
 };
-

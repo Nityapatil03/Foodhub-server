@@ -22,6 +22,15 @@ const foodSchema = new mongoose.Schema(
         isFeatured: { type: Boolean, default: false },
         imageUrl: { type: String, required: true },
         imagePublicId: { type: String, default: '' },
+        additionalImages: {
+            type: [
+                {
+                    url: { type: String, required: true },
+                    publicId: { type: String, default: '' },
+                },
+            ],
+            default: [],
+        },
         isAvailable: { type: Boolean, default: true },
     },
     { timestamps: true }

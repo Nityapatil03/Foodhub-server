@@ -37,6 +37,19 @@ const parseIngredientsInput = (value) => {
     return undefined;
 };
 
+const parseJsonArrayInput = (value) => {
+    if (Array.isArray(value)) return value;
+    if (typeof value === 'string' && value.trim()) {
+        try {
+            const parsed = JSON.parse(value);
+            return Array.isArray(parsed) ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+    return null;
+};
+
 const resolveCategoryDoc = async ({ categoryId, category }) => {
     if (categoryId && mongoose.Types.ObjectId.isValid(String(categoryId))) {
         const byId = await Category.findById(categoryId);
@@ -139,6 +152,12 @@ const resolveSortOption = (sortQuery) => {
     }
 };
 
+const extractUploadedFiles = (req) => {
+    const mainFile = req.file || req.files?.image?.[0] || null;
+    const extraFiles = Array.isArray(req.files?.additionalImages) ? req.files.additionalImages : [];
+    return { mainFile, extraFiles };
+};
+
 export const getAllFood = async (req, res) => {
     try {
         const { filter, error } = buildMenuFilter(req.query, { forceAvailableOnly: true });
@@ -146,7 +165,7 @@ export const getAllFood = async (req, res) => {
 
         const sortOption = resolveSortOption(req.query.sort);
         const foods = await FoodItem.find(filter)
-            .populate('categoryId', 'name slug')
+            .populate('categoryId', 'name slug imageUrl')
             .sort(sortOption);
 
         res.status(200).json(foods);
@@ -168,15 +187,16 @@ export const getAdminMenu = async (req, res) => {
         const [
             items,
             filteredTotal,
-            totalItems,
-            availableItems,
-            unavailableItems,
+            totalDishes,
+            availableDishes,
+            unavailableDishes,
+            featuredDishes,
             vegItems,
             nonVegItems,
             totalCategories,
         ] = await Promise.all([
             FoodItem.find(filter)
-                .populate('categoryId', 'name slug')
+                .populate('categoryId', 'name slug imageUrl')
                 .sort(sortOption)
                 .skip(skip)
                 .limit(limit),
@@ -184,6 +204,7 @@ export const getAdminMenu = async (req, res) => {
             FoodItem.countDocuments(),
             FoodItem.countDocuments({ isAvailable: { $ne: false } }),
             FoodItem.countDocuments({ isAvailable: false }),
+            FoodItem.countDocuments({ isFeatured: true }),
             FoodItem.countDocuments({ isVeg: { $ne: false } }),
             FoodItem.countDocuments({ isVeg: false }),
             Category.countDocuments(),
@@ -192,10 +213,14 @@ export const getAdminMenu = async (req, res) => {
         res.status(200).json({
             items,
             stats: {
-                totalItems,
-                availableItems,
-                unavailableItems,
+                totalDishes,
+                availableDishes,
+                unavailableDishes,
                 totalCategories,
+                featuredDishes,
+                totalItems: totalDishes,
+                availableItems: availableDishes,
+                unavailableItems: unavailableDishes,
                 vegItems,
                 nonVegItems,
             },
@@ -217,7 +242,7 @@ export const getMenuItemById = async (req, res) => {
             return res.status(400).json({ message: 'Invalid menu item ID' });
         }
 
-        const item = await FoodItem.findById(req.params.id).populate('categoryId', 'name slug');
+        const item = await FoodItem.findById(req.params.id).populate('categoryId', 'name slug imageUrl');
         if (!item || item.isAvailable === false) {
             return res.status(404).json({ message: 'Menu item not found' });
         }
@@ -247,6 +272,7 @@ export const addFood = async (req, res) => {
             isFeatured,
             isAvailable,
             imageUrl,
+            additionalImageUrls,
         } = req.body || {};
 
         const trimmedName = typeof name === 'string' ? name.trim() : '';
@@ -263,10 +289,10 @@ export const addFood = async (req, res) => {
         if (discountedPrice !== undefined && discountedPrice !== null && discountedPrice !== '') {
             parsedDiscount = Number(discountedPrice);
             if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
-                return res.status(400).json({ message: 'Discounted price must be a non-negative number' });
+                return res.status(400).json({ message: 'Discount price must be a non-negative number' });
             }
             if (parsedDiscount > numericPrice) {
-                return res.status(400).json({ message: 'Discounted price cannot exceed regular price' });
+                return res.status(400).json({ message: 'Discount price cannot exceed regular price' });
             }
         }
 
@@ -286,17 +312,32 @@ export const addFood = async (req, res) => {
             });
         }
 
+        const { mainFile, extraFiles } = extractUploadedFiles(req);
+
         let finalImageUrl = typeof imageUrl === 'string' ? imageUrl.trim() : '';
         let imagePublicId = '';
 
-        if (req.file) {
-            const uploaded = await uploadImage(req.file.path, 'foodhub/menu');
+        if (mainFile) {
+            const uploaded = await uploadImage(mainFile.path, 'foodhub/menu');
             finalImageUrl = uploaded.url;
             imagePublicId = uploaded.publicId;
         }
 
         if (!finalImageUrl) {
-            return res.status(400).json({ message: 'Either a food image file or imageUrl is required' });
+            return res.status(400).json({ message: 'Main food image is required' });
+        }
+
+        const additionalImages = [];
+        for (const extraFile of extraFiles) {
+            const uploaded = await uploadImage(extraFile.path, 'foodhub/menu/gallery');
+            additionalImages.push({ url: uploaded.url, publicId: uploaded.publicId });
+        }
+
+        const extraUrlList = parseJsonArrayInput(additionalImageUrls) || [];
+        for (const extraUrl of extraUrlList) {
+            if (typeof extraUrl === 'string' && extraUrl.trim()) {
+                additionalImages.push({ url: extraUrl.trim(), publicId: '' });
+            }
         }
 
         const resolvedSpice = typeof spiceLevel === 'string' && spiceLevel.trim() ? spiceLevel.trim() : 'Medium';
@@ -344,6 +385,7 @@ export const addFood = async (req, res) => {
             isAvailable: parsedAvail !== undefined ? parsedAvail : true,
             imageUrl: finalImageUrl,
             imagePublicId,
+            additionalImages,
         });
 
         req.io?.emit('foodAdded', newFood);
@@ -380,6 +422,8 @@ export const updateFood = async (req, res) => {
             isFeatured,
             isAvailable,
             imageUrl,
+            retainedAdditionalUrls,
+            additionalImageUrls,
         } = req.body || {};
 
         if (name !== undefined) {
@@ -423,10 +467,10 @@ export const updateFood = async (req, res) => {
             } else {
                 const parsedDiscount = Number(discountedPrice);
                 if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
-                    return res.status(400).json({ message: 'Discounted price must be a non-negative number' });
+                    return res.status(400).json({ message: 'Discount price must be a non-negative number' });
                 }
                 if (parsedDiscount > food.price) {
-                    return res.status(400).json({ message: 'Discounted price cannot exceed regular price' });
+                    return res.status(400).json({ message: 'Discount price cannot exceed regular price' });
                 }
                 food.discountedPrice = parsedDiscount;
             }
@@ -491,23 +535,105 @@ export const updateFood = async (req, res) => {
             food.ingredients = parseIngredientsInput(ingredients) || [];
         }
 
-        if (req.file) {
-            const uploaded = await uploadImage(req.file.path, 'foodhub/menu');
+        const { mainFile, extraFiles } = extractUploadedFiles(req);
+
+        if (mainFile) {
+            const uploaded = await uploadImage(mainFile.path, 'foodhub/menu');
             const previousPublicId = food.imagePublicId;
             food.imageUrl = uploaded.url;
             food.imagePublicId = uploaded.publicId;
             if (previousPublicId) await deleteImage(previousPublicId).catch(() => {});
         } else if (imageUrl !== undefined) {
             if (typeof imageUrl !== 'string' || !imageUrl.trim()) {
-                return res.status(400).json({ message: 'imageUrl must be a non-empty string' });
+                return res.status(400).json({ message: 'Main food image cannot be empty' });
             }
             food.imageUrl = imageUrl.trim();
+        }
+
+        // Update existing additionalImages if retainedAdditionalUrls was specified
+        const retainedList = parseJsonArrayInput(retainedAdditionalUrls);
+        if (retainedList !== null) {
+            const keepSet = new Set(retainedList.map((u) => String(u)));
+            const removed = (food.additionalImages || []).filter((img) => !keepSet.has(img.url));
+            for (const rem of removed) {
+                if (rem.publicId) await deleteImage(rem.publicId).catch(() => {});
+            }
+            food.additionalImages = (food.additionalImages || []).filter((img) => keepSet.has(img.url));
+        }
+
+        // Append newly uploaded additional image files
+        for (const extraFile of extraFiles) {
+            const uploaded = await uploadImage(extraFile.path, 'foodhub/menu/gallery');
+            food.additionalImages.push({ url: uploaded.url, publicId: uploaded.publicId });
+        }
+
+        const extraUrlList = parseJsonArrayInput(additionalImageUrls) || [];
+        for (const extraUrl of extraUrlList) {
+            if (typeof extraUrl === 'string' && extraUrl.trim()) {
+                food.additionalImages.push({ url: extraUrl.trim(), publicId: '' });
+            }
         }
 
         const updatedFood = await food.save();
         req.io?.emit('menuUpdated', updatedFood);
         req.io?.emit('menuChanged', updatedFood);
         res.status(200).json(updatedFood);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+export const updateMenuImages = async (req, res) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'Invalid menu item ID' });
+        }
+
+        const food = await FoodItem.findById(req.params.id);
+        if (!food) return res.status(404).json({ message: 'Menu item not found' });
+
+        const { mainFile, extraFiles } = extractUploadedFiles(req);
+        const { imageUrl, retainedAdditionalUrls, deleteImageId } = req.body || {};
+
+        if (mainFile) {
+            const uploaded = await uploadImage(mainFile.path, 'foodhub/menu');
+            const previousPublicId = food.imagePublicId;
+            food.imageUrl = uploaded.url;
+            food.imagePublicId = uploaded.publicId;
+            if (previousPublicId) await deleteImage(previousPublicId).catch(() => {});
+        } else if (typeof imageUrl === 'string' && imageUrl.trim()) {
+            food.imageUrl = imageUrl.trim();
+        }
+
+        if (deleteImageId) {
+            const target = (food.additionalImages || []).find(
+                (img) => img._id?.toString() === String(deleteImageId) || img.url === String(deleteImageId)
+            );
+            if (target?.publicId) await deleteImage(target.publicId).catch(() => {});
+            food.additionalImages = (food.additionalImages || []).filter(
+                (img) => img._id?.toString() !== String(deleteImageId) && img.url !== String(deleteImageId)
+            );
+        }
+
+        const retainedList = parseJsonArrayInput(retainedAdditionalUrls);
+        if (retainedList !== null) {
+            const keepSet = new Set(retainedList.map((u) => String(u)));
+            const removed = (food.additionalImages || []).filter((img) => !keepSet.has(img.url));
+            for (const rem of removed) {
+                if (rem.publicId) await deleteImage(rem.publicId).catch(() => {});
+            }
+            food.additionalImages = (food.additionalImages || []).filter((img) => keepSet.has(img.url));
+        }
+
+        for (const extraFile of extraFiles) {
+            const uploaded = await uploadImage(extraFile.path, 'foodhub/menu/gallery');
+            food.additionalImages.push({ url: uploaded.url, publicId: uploaded.publicId });
+        }
+
+        const updated = await food.save();
+        req.io?.emit('menuUpdated', updated);
+        req.io?.emit('menuChanged', updated);
+        res.status(200).json(updated);
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -549,6 +675,9 @@ export const deleteFood = async (req, res) => {
         if (!deletedFood) return res.status(404).json({ message: 'Menu item not found' });
 
         if (deletedFood.imagePublicId) await deleteImage(deletedFood.imagePublicId).catch(() => {});
+        for (const img of deletedFood.additionalImages || []) {
+            if (img.publicId) await deleteImage(img.publicId).catch(() => {});
+        }
         req.io?.emit('foodDeleted', req.params.id);
         req.io?.emit('menuChanged', { deletedId: req.params.id });
         res.status(200).json({ message: 'Menu item deleted' });
